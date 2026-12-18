@@ -21,6 +21,10 @@ class File {
   encoding = 'utf8';
   realPath = null;
   subscriptionCount = 0;
+  // How long to wait after our path is renamed before deciding whether it was
+  // a genuine rename or a save (see `detectRename`).
+  renameDetectionDelay = 100;
+  pendingRenameCheck = false;
 
   /*
   Section: Construction
@@ -485,12 +489,15 @@ class File {
         this.detectResurrectionAfterDelay();
         return;
       case 'rename':
-        this.setPath(eventPath);
-        this.subscribeToNativeChangeEvents();
-        if (Grim.includeDeprecatedAPIs) {
-          this.emit('moved');
-        }
-        this.emitter.emit('did-rename');
+        // Don't follow the rename yet. Some programs save a file by renaming
+        // the original aside and writing a new file in its place, sometimes
+        // keeping the renamed original as a backup. That looks exactly like a
+        // rename followed by an unrelated file creation, so we wait briefly to
+        // see whether our path gets reoccupied before deciding.
+        if (this.pendingRenameCheck) return;
+        this.unsubscribeFromNativeChangeEvents();
+        this.pendingRenameCheck = true;
+        this.detectRenameAfterDelay(eventPath);
         return;
       case 'change':
       case 'resurrect':
@@ -503,10 +510,52 @@ class File {
     return _.delay(() => this.detectResurrection(), 50);
   }
 
+  // Exists (like `detectResurrectionAfterDelay`) so that the Pulsar specs can
+  // monkeypatch it and prevent it from going async.
+  detectRenameAfterDelay (newPath) {
+    return _.delay(() => this.detectRename(newPath), this.renameDetectionDelay);
+  }
+
+  // Called a short time after our path was renamed to `newPath`. Decides
+  // whether that was a genuine rename or a save that renamed the original out
+  // of the way.
+  async detectRename (newPath) {
+    this.pendingRenameCheck = false;
+
+    if (await this.exists()) {
+      // Something has reoccupied our path, so this was a save, not a rename.
+      // Whatever happened to `newPath` (deleted, or kept as a backup) is none
+      // of our business.
+      this.detectResurrection();
+      return;
+    }
+
+    if (!FS.existsSync(newPath)) {
+      // Neither path exists. `detectResurrection` will report a deletion.
+      this.detectResurrection();
+      return;
+    }
+
+    this.setPath(newPath);
+    if (this.hasSubscriptions()) {
+      try {
+        this.subscribeToNativeChangeEvents();
+      } catch (_err) {
+        // `newPath` vanished just now.
+        this.detectResurrection();
+        return;
+      }
+    }
+    if (Grim.includeDeprecatedAPIs) {
+      this.emit('moved');
+    }
+    this.emitter.emit('did-rename');
+  }
+
   async detectResurrection () {
     let exists = await this.exists();
     if (exists) {
-      this.subscribeToNativeChangeEvents();
+      if (this.hasSubscriptions()) this.subscribeToNativeChangeEvents();
       this.handleNativeChangeEvent('resurrect');
     } else {
       this.cachedContents = null;

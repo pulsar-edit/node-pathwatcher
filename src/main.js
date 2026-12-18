@@ -17,11 +17,6 @@ function sep (dirPath) {
   return `${dirPath}${path.sep}`;
 }
 
-function isDirectory (somePath) {
-  let stats = fs.statSync(somePath);
-  return stats.isDirectory();
-}
-
 class WatcherError extends Error {
   constructor(message, code) {
     super(message);
@@ -36,11 +31,6 @@ function getRealFilePath (filePath) {
   } catch (_err) {
     return filePath;
   }
-}
-
-function isDirectory (filePath) {
-  let stats = fs.statSync(filePath);
-  return stats.isDirectory();
 }
 
 let NativeWatcherId = 1;
@@ -237,7 +227,7 @@ class PathWatcher {
     // In certain scenarios, we must watch a directory — meaning, if this is a file, we must watch its parent.
     // If this is a directory, we can watch it directly. This flag helps us
     // keep track of it.
-    this.isWatchingParent = process.platform !== 'darwin' && !isDirectory(this.normalizedPath);
+    this.isWatchingParent = process.platform !== 'darwin' && !this.isDirectory;
 
     // `originalNormalizedPath` will always contain the resolved (real path on
     // disk) file path that we care about.
@@ -510,11 +500,33 @@ class PathWatcher {
           //
           // Those cases are handled identically.
 
+          if (
+            eventOldPathIsEqual &&
+            !eventPathIsEqual &&
+            !fs.existsSync(event.path)
+          ) {
+            // Our path was renamed away, but the destination is already gone.
+            // Some programs save by renaming the original to a temporary name,
+            // writing the new file, and deleting the temporary file; events
+            // can arrive late enough that all of that has already happened.
+            // Reporting a `rename` would point consumers at a path that no
+            // longer exists, so treat it as a deletion instead — except for
+            // directories, which never report their own deletion (see the
+            // `delete` case).
+            if (!this.isDirectory) callback('delete', null);
+            return;
+          }
+
           if (newWatched && this.originalNormalizedPath !== event.path) {
             // The file/directory we care about has moved to a new destination
             // and that destination is visible to this watcher. That means we
             // can simply update the path we care about and keep path-watching.
-            this.moveToPath(event.path);
+            if (!this.moveToPath(event.path)) {
+              // The destination vanished between the check above and now.
+              // Same reasoning as above.
+              if (!this.isDirectory) callback('delete', null);
+              return;
+            }
           }
 
           let isSameDirectory = !this.isWatchingParent &&
@@ -584,8 +596,17 @@ class PathWatcher {
     callback(newEvent.action, newEvent.path);
   }
 
+  // Point this watcher at `newPath`. Returns `false`, changing nothing, if
+  // `newPath` no longer exists.
   moveToPath (newPath) {
-    this.isWatchingParent = !isDirectory(newPath);
+    let stats;
+    try {
+      stats = fs.statSync(newPath);
+    } catch (err) {
+      if (err.code === 'ENOENT') return false;
+      throw err;
+    }
+    this.isWatchingParent = !stats.isDirectory();
     if (this.isWatchingParent) {
       // Watching a directory just because we care about a specific file inside
       // it.

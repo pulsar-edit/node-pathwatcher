@@ -337,6 +337,92 @@ describe('File', () => {
 
   } // end darwin-only tests
 
+  // Some programs save by renaming the original file aside and writing a new
+  // file in its place. Beyond Compare (and Vim, by default) then delete the
+  // renamed original; Emacs (and Vim with `backup` set) keep it as a backup.
+  // Either way, the file at our path was replaced, not renamed, so we should
+  // see a change and stay where we are.
+  describe('when a file is saved by renaming the original aside', () => {
+    let asidePath;
+    let backupPath;
+
+    beforeEach(() => {
+      asidePath = path.join(path.dirname(filePath), 'BC5_BobNwf');
+      backupPath = `${filePath}~`;
+    });
+
+    afterEach(() => {
+      for (let p of [asidePath, backupPath]) {
+        if (fs.existsSync(p)) fs.removeSync(p);
+      }
+    });
+
+    async function runSteps (steps, gap) {
+      for (let step of steps) {
+        step();
+        if (gap) await wait(gap);
+      }
+    }
+
+    async function expectTreatedAsSave (steps, gap) {
+      let changeHandler = jasmine.createSpy('changeHandler');
+      let renameHandler = jasmine.createSpy('renameHandler');
+      let deleteHandler = jasmine.createSpy('deleteHandler');
+      file.onDidChange(changeHandler);
+      file.onDidRename(renameHandler);
+      file.onDidDelete(deleteHandler);
+      await wait(100);
+
+      await runSteps(steps, gap);
+
+      await condition(() => changeHandler.calls.count() > 0);
+      // Let any stragglers land.
+      await wait(300);
+      expect(renameHandler).not.toHaveBeenCalled();
+      expect(deleteHandler).not.toHaveBeenCalled();
+      expect(file.getPath()).toBe(filePath);
+
+      // We should still be watching the file that now occupies our path.
+      changeHandler.calls.reset();
+      fs.writeFileSync(filePath, 'this is newer!');
+      await condition(() => changeHandler.calls.count() > 0);
+    }
+
+    for (let gap of [0, 50]) {
+      let when = gap ? `with ${gap}ms between steps` : 'all at once';
+
+      it(`treats it as a change when the original is then deleted (${when})`, async () => {
+        await expectTreatedAsSave([
+          () => fs.renameSync(filePath, asidePath),
+          () => fs.writeFileSync(filePath, 'this is new!'),
+          () => fs.unlinkSync(asidePath)
+        ], gap);
+      });
+
+      it(`treats it as a change when the original is kept as a backup (${when})`, async () => {
+        await expectTreatedAsSave([
+          () => fs.renameSync(filePath, backupPath),
+          () => fs.writeFileSync(filePath, 'this is new!')
+        ], gap);
+      });
+    }
+
+    it('still follows a genuine rename', async () => {
+      let newPath = path.join(path.dirname(filePath), 'file-was-renamed-test.txt');
+      let renameHandler = jasmine.createSpy('renameHandler');
+      file.onDidRename(renameHandler);
+      await wait(100);
+      try {
+        fs.renameSync(filePath, newPath);
+        await condition(() => renameHandler.calls.count() > 0);
+        expect(file.getPath()).toBe(newPath);
+      } finally {
+        file.unsubscribeFromNativeChangeEvents();
+        if (fs.existsSync(newPath)) fs.removeSync(newPath);
+      }
+    });
+  });
+
   describe('::getRealPathSync', () => {
     let tempDir;
 
