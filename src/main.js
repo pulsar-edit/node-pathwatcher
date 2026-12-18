@@ -617,6 +617,7 @@ class PathWatcher {
       this.originalNormalizedPath = newPath;
       this.normalizedPath = newPath;
     }
+    return true;
   }
 
   dispose () {

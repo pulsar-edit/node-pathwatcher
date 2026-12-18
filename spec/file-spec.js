@@ -408,16 +408,19 @@ describe('File', () => {
     }
 
     it('still follows a genuine rename', async () => {
+      // Hold our own reference: if this spec times out, the `finally` block
+      // runs after the next spec's `beforeEach` has replaced `file`.
+      let ourFile = file;
       let newPath = path.join(path.dirname(filePath), 'file-was-renamed-test.txt');
       let renameHandler = jasmine.createSpy('renameHandler');
-      file.onDidRename(renameHandler);
+      ourFile.onDidRename(renameHandler);
       await wait(100);
       try {
         fs.renameSync(filePath, newPath);
         await condition(() => renameHandler.calls.count() > 0);
-        expect(file.getPath()).toBe(newPath);
+        expect(ourFile.getPath()).toBe(newPath);
       } finally {
-        file.unsubscribeFromNativeChangeEvents();
+        ourFile.unsubscribeFromNativeChangeEvents();
         if (fs.existsSync(newPath)) fs.removeSync(newPath);
       }
     });
