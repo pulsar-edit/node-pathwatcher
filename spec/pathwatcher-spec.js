@@ -229,6 +229,41 @@ describe('PathWatcher', () => {
     });
   }
 
+  describe('when a watched file is renamed away and the destination vanishes before the event is handled', () => {
+    let aside = path.join(tempDir, 'BC5_5BrHLE');
+    afterEach(() => {
+      if (fs.existsSync(aside)) fs.removeSync(aside);
+    });
+
+    it('reports a deletion rather than a rename, without throwing', async () => {
+      // Some programs (e.g., Beyond Compare) save by renaming the original to
+      // a temporary name, writing the new file, and deleting the temporary
+      // file. Doing the rename and the deletion in the same tick guarantees
+      // that the temporary file is gone by the time we handle the event.
+      let spy = jasmine.createSpy('spy');
+      PathWatcher.watch(tempFile, spy);
+      await wait(20);
+
+      fs.renameSync(tempFile, aside);
+      fs.unlinkSync(aside);
+
+      if (process.platform === 'darwin') {
+        // FSEvents occasionally reports nothing at all for this sequence
+        // (roughly one time in fifteen, in testing). Silence is acceptable;
+        // what matters is that we neither throw nor report a rename.
+        await wait(1000);
+        if (spy.calls.count() > 0) {
+          expect(spy).toHaveBeenCalledWith('delete', null);
+        }
+      } else {
+        await condition(() => spy.calls.count() > 0);
+        await wait(200);
+        expect(spy).toHaveBeenCalledWith('delete', null);
+      }
+      expect(spy).not.toHaveBeenCalledWith('rename', jasmine.anything());
+    });
+  });
+
   // Once the directory containing a watched file is renamed away, the file we
   // were asked to watch no longer exists at the path we were asked to watch.
   // Writes to the file at its new location should not be reported as changes
